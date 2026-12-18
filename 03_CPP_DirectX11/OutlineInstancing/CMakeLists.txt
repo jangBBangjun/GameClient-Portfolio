@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.20)
+project(OutlineAB LANGUAGES CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "OutlineAB targets Windows and Direct3D 11.")
+endif()
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/shaders/OutlineAB.hlsl" OUTLINE_SHADER)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/OutlineAB.hlsl")
+configure_file(src/ShaderSource.h.in generated/ShaderSource.h @ONLY)
+
+add_executable(OutlineAB src/Main.cpp src/Renderer.cpp src/Benchmark.cpp)
+target_include_directories(OutlineAB PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_features(OutlineAB PRIVATE cxx_std_17)
+target_compile_definitions(OutlineAB PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(OutlineAB PRIVATE d3d11 dxgi user32)
+if(MSVC)
+    target_link_libraries(OutlineAB PRIVATE d3dcompiler)
+    target_compile_options(OutlineAB PRIVATE /W4 /permissive- /utf-8)
+elseif(MINGW)
+    target_link_libraries(OutlineAB PRIVATE d3dcompiler_47)
+    target_compile_options(OutlineAB PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_options(OutlineAB PRIVATE -municode -static)
+endif()

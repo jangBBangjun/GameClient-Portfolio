@@ -1,0 +1,60 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+[CreateAssetMenu(fileName = "DialogueData", menuName = "ProjectD-O/Dialogue Data")]
+public class DialogueData : ScriptableObject
+{
+    [SerializeField] private string startNodeId = "start";
+    [SerializeField] private List<DialogueNode> nodes = new List<DialogueNode>();
+
+    public string StartNodeId => startNodeId;
+    public IReadOnlyList<DialogueNode> Nodes => nodes;
+
+    public bool TryGetNode(string nodeId, out DialogueNode node)
+    {
+        node = null;
+
+        if (string.IsNullOrWhiteSpace(nodeId))
+            return false;
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (nodes[i] == null || nodes[i].Id != nodeId)
+                continue;
+
+            node = nodes[i];
+            return true;
+        }
+
+        return false;
+    }
+}
+
+[Serializable]
+public class DialogueNode
+{
+    [SerializeField] private string id;
+    [SerializeField] private string speakerName;
+    [TextArea(2, 6)]
+    [SerializeField] private string line;
+    [SerializeField] private string nextNodeId;
+    [SerializeField] private List<DialogueChoice> choices = new List<DialogueChoice>();
+
+    public string Id => id;
+    public string SpeakerName => speakerName;
+    public string Line => line;
+    public string NextNodeId => nextNodeId;
+    public IReadOnlyList<DialogueChoice> Choices => choices;
+    public bool HasChoices => choices != null && choices.Count > 0;
+}
+
+[Serializable]
+public class DialogueChoice
+{
+    [SerializeField] private string text;
+    [SerializeField] private string nextNodeId;
+
+    public string Text => text;
+    public string NextNodeId => nextNodeId;
+}

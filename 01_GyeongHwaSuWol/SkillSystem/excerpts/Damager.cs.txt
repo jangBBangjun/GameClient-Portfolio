@@ -1,0 +1,106 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+public enum HitPolicy
+{
+    Once,       // 한 번만 맞음
+    Cooldown    // 일정 시간마다 맞음
+}
+
+
+public class Damager : MonoBehaviour
+{
+    [Header("Damage")]
+    [SerializeField] private DamageData damageData;
+
+    [Header("Hit Settings")]
+    [SerializeField] private HitPolicy hitPolicy = HitPolicy.Once;
+    [SerializeField] private float hitInterval = 0.5f;
+
+    private HashSet<IDamageable> hitTargets = new();
+    private Dictionary<IDamageable, float> lastHitTime = new();
+
+    public void Init(DamageData data)
+    {
+        damageData = data;
+        ResetHitTracking();
+    }
+
+    public void ResetHitTracking()
+    {
+        hitTargets.Clear();
+        lastHitTime.Clear();
+    }
+
+    private void OnTriggerEnter(Collider other)
+    {
+        IDamageable target = ResolveDamageable(other);
+        if (target == null)
+            return;
+
+        TryHit(target);
+    }
+
+    private void OnTriggerStay(Collider other)
+    {
+        if (hitPolicy != HitPolicy.Cooldown)
+            return;
+
+        IDamageable target = ResolveDamageable(other);
+        if (target == null)
+            return;
+
+        TryHit(target);
+    }
+
+    private void TryHit(IDamageable target)
+    {
+        if (damageData.damageAmount <= 0 || target == null)
+            return;
+        IDamageable attacker = damageData.attacker != null
+            ? damageData.attacker.GetComponentInParent<IDamageable>() : null;
+        if (ReferenceEquals(target, attacker) || (attacker != null && target.Team == attacker.Team))
+            return;
+
+        switch (hitPolicy)
+        {
+            case HitPolicy.Once:
+                if (hitTargets.Contains(target))
+                    return;
+
+                hitTargets.Add(target);
+                DealDamage(target);
+                break;
+
+            case HitPolicy.Cooldown:
+                float lastTime = lastHitTime.GetValueOrDefault(target, -999f);
+                if (Time.time < lastTime + hitInterval)
+                    return;
+
+                lastHitTime[target] = Time.time;
+                DealDamage(target);
+                break;
+        }
+    }
+
+    private void DealDamage(IDamageable target)
+    {
+        if (target is not Component targetComponent)
+            return;
+
+        damageData.hitDirection =
+            targetComponent.transform.position - transform.position;
+
+        target.TakeDamage(damageData);
+
+        DamageEventBus.RaiseDamage(damageData);
+    }
+
+    private IDamageable ResolveDamageable(Collider other)
+    {
+        if (other == null)
+            return null;
+
+        return DamageableResolver.Resolve(other);
+    }
+}

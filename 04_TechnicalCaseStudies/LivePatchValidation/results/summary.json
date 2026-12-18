@@ -1,0 +1,35 @@
+{
+  "landing_passes": {
+    "legacy": 2,
+    "revalidate": 6
+  },
+  "loading": {
+    "preload": {
+      "startup_ms": 16.18493,
+      "transition_ms": 0.000161,
+      "first_entry_ms": 0.0001,
+      "repeat_entry_ms": 6e-05,
+      "walk_misses": 0.0,
+      "peak_payload_mib": 96.0,
+      "total_read_mib": 96.0
+    },
+    "demand": {
+      "startup_ms": 2e-05,
+      "transition_ms": 2.1e-05,
+      "first_entry_ms": 1.03125,
+      "repeat_entry_ms": 0.889978,
+      "walk_misses": 7.0,
+      "peak_payload_mib": 24.0,
+      "total_read_mib": 56.0
+    },
+    "prefetch": {
+      "startup_ms": 3e-05,
+      "transition_ms": 0.887093,
+      "first_entry_ms": 5e-05,
+      "repeat_entry_ms": 1.064851,
+      "walk_misses": 6.0,
+      "peak_payload_mib": 24.0,
+      "total_read_mib": 56.0
+    }
+  }
+}

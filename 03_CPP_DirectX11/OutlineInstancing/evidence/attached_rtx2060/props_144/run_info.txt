@@ -1,0 +1,14 @@
+mode=benchmark
+driver_requested=hardware
+adapter=NVIDIA GeForce RTX 2060
+api=D3D11 feature level 11_0
+resolution=1920x1080
+msaa=1
+present=excluded
+background_objects=144
+cpu_submit=steady_clock_wall_time_of_RenderScene
+sequence=Off,On,OnInstanced,On,OnInstanced,Off,OnInstanced,Off,On
+warmup_frames_per_round=120
+measured_frames_per_round=300
+summary_repeat_0=pooled_condition_samples
+status=complete

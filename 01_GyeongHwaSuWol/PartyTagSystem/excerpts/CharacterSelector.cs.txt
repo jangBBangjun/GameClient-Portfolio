@@ -1,0 +1,61 @@
+﻿using System.Collections.Generic;
+using UnityEngine;
+
+public class CharacterSelector : MonoBehaviour
+{
+    [Header("Input")]
+    [SerializeField] private PlayerInputReader inputReader;
+
+    [Header("Party Manager")]
+    [SerializeField] private PartyManager partyManager;
+
+    [Header("Legacy Setup")]
+    [SerializeField] private List<CharacterControlRoot> characters;
+    [SerializeField] private CameraManager cameraManager;
+
+    private void Start()
+    {
+        ResolveReferences();
+        partyManager.Configure(characters, cameraManager);
+        partyManager.Initialize(inputReader);
+    }
+
+    private void Update()
+    {
+        if (inputReader == null || partyManager == null)
+            return;
+
+        if (inputReader.Select1) partyManager.TagToSlot(0);
+        if (inputReader.Select2) partyManager.TagToSlot(1);
+        if (inputReader.Select3) partyManager.TagToSlot(2);
+        if (inputReader.Select4) partyManager.TagToSlot(3);
+    }
+
+    private void ResolveReferences()
+    {
+        if (inputReader == null)
+            inputReader = FindFirstObjectByType<PlayerInputReader>();
+
+        if (cameraManager == null)
+            cameraManager = CameraManager.Instance != null ? CameraManager.Instance : FindFirstObjectByType<CameraManager>();
+
+        EnsurePartyManager();
+
+        if (characters == null)
+            characters = new List<CharacterControlRoot>();
+    }
+
+    private void EnsurePartyManager()
+    {
+        if (partyManager != null)
+            return;
+
+        partyManager = GetComponent<PartyManager>();
+
+        if (partyManager == null)
+            partyManager = FindFirstObjectByType<PartyManager>();
+
+        if (partyManager == null)
+            partyManager = gameObject.AddComponent<PartyManager>();
+    }
+}

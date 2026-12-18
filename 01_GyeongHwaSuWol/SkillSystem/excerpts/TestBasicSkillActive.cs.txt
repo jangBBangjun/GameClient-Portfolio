@@ -1,0 +1,487 @@
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+
+public enum SkillSlot
+{
+    Basic,
+    Skill1,
+    Skill2,
+    Ultimate
+}
+
+public enum SkillExecutionPhase
+{
+    None,
+    Casting,
+    Executing
+}
+
+public class TestBasicSkillActive : BaseSkill
+{
+    private const float PresentationFrontDamageRadius = 5f;
+    private const int PresentationMinimumDamage = 40;
+
+    [Header("Debug / Inspector")]
+    [SerializeField] private SkillSlot slot;
+    [SerializeField] private string skillDisplayName = "Skill";
+    [SerializeField, Min(1)] private int runtimeSkillLevel = 1;
+    public string SkillName => skillDisplayName;
+    public SkillData Data => data;
+
+    private Coroutine animationFallbackCoroutine;
+    private Coroutine comboCoroutine;
+    private bool waitingForAnimationEvent;
+    private int executionVersion;
+    private readonly HashSet<CastingEffect> activeCasts = new HashSet<CastingEffect>();
+
+    [Header("Animation Event Fallback")]
+    [SerializeField] private bool useAnimationEventFallback = true;
+    [SerializeField, Min(0f)] private float animationEventFallbackDelay = 0.18f;
+
+    protected override void OnExecute()
+    {
+        PrepareTimelineEffect();
+        if (GetComponent<CharacterAnimationController>() != null)
+        {
+            QueueAnimationEventFallback();
+            return;
+        }
+
+        // Legacy characters keep their previous direct-play path.
+        Animator animator = GetComponent<Animator>();
+        if (animator != null && data != null && data.animation != null)
+            animator.Play(data.animation.name);
+    }
+
+    public void ExecuteEffect()
+    {
+        // A fallback and an authored event may both arrive for the same attack.
+        // Only an explicitly requested, still-live execution may consume either.
+        if (!isActiveAndEnabled || !waitingForAnimationEvent || data == null)
+            return;
+
+        waitingForAnimationEvent = false;
+        if (animationFallbackCoroutine != null)
+        {
+            StopCoroutine(animationFallbackCoroutine);
+            animationFallbackCoroutine = null;
+        }
+
+        if (data.useCombo && data.comboSkills != null && data.comboSkills.Length > 0)
+        {
+            comboCoroutine = StartCoroutine(ComboRoutine());
+            return;
+        }
+
+        ExecuteSingleForce(data);
+    }
+    public void PrepareTimelineEffect()
+    {
+        CancelPendingExecution();
+        waitingForAnimationEvent = data != null && isActiveAndEnabled;
+    }
+
+    public void CancelPendingExecution()
+    {
+        executionVersion++;
+        waitingForAnimationEvent = false;
+        if (animationFallbackCoroutine != null) StopCoroutine(animationFallbackCoroutine);
+        if (comboCoroutine != null) StopCoroutine(comboCoroutine);
+        animationFallbackCoroutine = null;
+        comboCoroutine = null;
+        foreach (CastingEffect cast in activeCasts)
+            if (cast != null) Destroy(cast.gameObject);
+        activeCasts.Clear();
+    }
+
+    public void CompleteCasting(CastingEffect cast, SkillData castData, int version)
+    {
+        if (!activeCasts.Remove(cast) || version != executionVersion || !isActiveAndEnabled || castData == null)
+            return;
+        SpawnEffect(castData);
+    }
+
+    private void ExecuteSingleForce(SkillData skillData)
+    {
+        if (skillData == null) return;
+        if (skillData.useCasting && skillData.castingEffectPrefab)
+        {
+            SpawnCastingEffect(skillData);
+        }
+        else
+        {
+            SpawnEffect(skillData);
+        }
+    }
+    #region Combo
+    private IEnumerator ComboRoutine()
+    {
+        Debug.Log("콤보 시작");
+
+        foreach (var skill in data.comboSkills)
+        {
+            ExecuteSingleForce(skill);
+
+            yield return new WaitForSeconds(data.comboInterval);
+        }
+
+        Debug.Log("콤보 끝");
+        comboCoroutine = null;
+    }
+    #endregion
+
+    #region Casting
+    private void SpawnCastingEffect(SkillData skillData)
+    {
+        GameObject go = Instantiate(
+            skillData.castingEffectPrefab,
+            GetSpawnPosition(skillData.spawnOffset),
+            GetActionRotation()
+        );
+
+        CastingEffect casting = go.GetComponent<CastingEffect>();
+        if (casting == null) casting = go.AddComponent<CastingEffect>();
+        activeCasts.Add(casting);
+        casting.Init(this, skillData, executionVersion);
+    }
+    #endregion
+
+    #region Spawn Effect
+    protected void SpawnEffect(SkillData skillData)
+    {
+        if (!skillData.effectPrefab)
+        {
+            ApplyPresentationFrontDamage(skillData);
+            return;
+        }
+
+        switch (skillData.spawnType)
+        {
+            case SkillSpawnType.Projectile:
+                SpawnProjectile(skillData);
+                break;
+
+            case SkillSpawnType.Area:
+                SpawnArea(skillData);
+                break;
+
+            case SkillSpawnType.Melee:
+                SpawnMelee(skillData);
+                break;
+
+            case SkillSpawnType.Targeting:
+                SpawnTargeting(skillData);
+                break;
+
+            case SkillSpawnType.Just:
+                SpawnJust(skillData);
+                break;
+        }
+
+        ApplyPresentationFrontDamage(skillData);
+    }
+
+    private void SpawnProjectile(SkillData skillData)
+    {
+        Vector3 dir = GetAimForward();
+
+        Vector3 pos = GetSpawnPosition(skillData.spawnOffset);
+
+        GameObject go = Instantiate(
+            skillData.effectPrefab,
+            pos,
+            Quaternion.LookRotation(dir)
+        );
+
+        ApplyLifetime(go, skillData);
+        InitDamager(go, skillData);
+
+        if (go.TryGetComponent(out FireballProjectile projectile))
+        {
+            projectile.Init(CreateDamageData(dir, skillData));
+        }
+
+        if (go.TryGetComponent(out Rigidbody rb))
+        {
+            rb.linearVelocity = dir * skillData.projectileSpeed;
+        }
+    }
+
+    private void SpawnArea(SkillData skillData)
+    {
+        Vector3 dir = GetAimForward();
+        Vector3 pos =
+            transform.position +
+            dir * skillData.forwardOffset +
+            GetActionOffset(skillData.spawnOffset);
+
+        GameObject go = Instantiate(
+            skillData.effectPrefab,
+            pos,
+            Quaternion.identity
+        );
+
+        ApplyLifetime(go, skillData);
+        InitDamager(go, skillData);
+    }
+
+    private void SpawnMelee(SkillData skillData)
+    {
+        Vector3 pos = GetSpawnPosition(skillData.spawnOffset);
+
+        GameObject go = Instantiate(
+            skillData.effectPrefab,
+            pos,
+            GetActionRotation()
+        );
+
+        ApplyLifetime(go, skillData);
+        InitDamager(go, skillData);
+    }
+
+    private void SpawnTargeting(SkillData skillData)
+    {
+        Vector3 dir = GetAimForward();
+
+        RaycastHit[] hits = Physics.SphereCastAll(
+            transform.position,
+            1.5f,
+            dir,
+            skillData.range
+        );
+
+        IDamageable attacker = GetComponentInParent<IDamageable>();
+        var damagedTargets = new HashSet<IDamageable>();
+        foreach (var hit in hits)
+        {
+            IDamageable target = ResolveDamageable(hit.collider);
+            if (target == null || ReferenceEquals(target, attacker)
+                || (attacker != null && target.Team == attacker.Team) || !damagedTargets.Add(target))
+                continue;
+
+            target.TakeDamage(CreateDamageData(dir, skillData));
+        }
+    }
+
+    private void SpawnJust(SkillData skillData)
+    {
+        Vector3 pos = GetSpawnPosition(skillData.spawnOffset);
+
+        Quaternion rot =
+            GetActionRotation() *
+            Quaternion.Euler(skillData.spawnRotationOffset);
+
+        GameObject go = Instantiate(
+            skillData.effectPrefab,
+            pos,
+            rot
+        );
+
+        ApplyLifetime(go, skillData);
+        InitDamager(go, skillData);
+
+        if (go.TryGetComponent(out Sub_GunAttack particleAttack))
+            particleAttack.Init(CreateDamageData(GetAimForward(), skillData));
+    }
+    #endregion
+
+    #region Damager
+    private void InitDamager(GameObject effect, SkillData skillData)
+    {
+        if (!effect.TryGetComponent(out Damager damager))
+            return;
+
+        DamageData dmg = CreateDamageData(
+            (effect.transform.position - transform.position).normalized,
+            skillData
+        );
+
+        damager.Init(dmg);
+    }
+
+    private DamageData CreateDamageData(Vector3 dir, SkillData skillData)
+    {
+        return new DamageData
+        {
+            damageAmount = skillData.GetDamageAtLevel(runtimeSkillLevel),
+            attacker = gameObject,
+            attackType = skillData.attackType,
+            hitDirection = dir
+        };
+    }
+
+    private void ApplyPresentationFrontDamage(SkillData skillData)
+    {
+        if (!UsesPresentationFrontDamage(skillData))
+            return;
+
+        Vector3 origin = transform.position + Vector3.up;
+        Vector3 forward = GetAimForward();
+        Collider[] hits = Physics.OverlapSphere(
+            origin,
+            PresentationFrontDamageRadius,
+            ~0,
+            QueryTriggerInteraction.Collide);
+
+        IDamageable attacker = GetComponentInParent<IDamageable>();
+        HashSet<IDamageable> damagedTargets = new HashSet<IDamageable>();
+        for (int i = 0; i < hits.Length; i++)
+        {
+            IDamageable target = ResolveDamageable(hits[i]);
+            if (target == null
+                || damagedTargets.Contains(target)
+                || ReferenceEquals(target, attacker)
+                || (attacker != null && target.Team == attacker.Team)
+                || target is not Component targetComponent)
+            {
+                continue;
+            }
+
+            Vector3 direction = targetComponent.transform.position - transform.position;
+            Vector3 horizontalDirection = Vector3.ProjectOnPlane(direction, Vector3.up);
+            if (horizontalDirection.sqrMagnitude > 0.001f
+                && Vector3.Dot(forward, horizontalDirection.normalized) < 0f)
+            {
+                continue;
+            }
+
+            damagedTargets.Add(target);
+
+            DamageData damage = CreateDamageData(forward, skillData);
+            damage.damageAmount = Mathf.Max(PresentationMinimumDamage, damage.damageAmount);
+            if (direction.sqrMagnitude > 0.001f)
+                damage.hitDirection = direction.normalized;
+
+            target.TakeDamage(damage);
+            DamageEventBus.RaiseDamage(damage);
+        }
+    }
+
+    private bool UsesPresentationFrontDamage(SkillData skillData)
+    {
+        if (skillData == null)
+            return false;
+
+        // A real collider already owns this effect's damage (e.g. Hawooreun's
+        // ultimate). Presentation-only effects need the forward query instead.
+        if (skillData.spawnType == SkillSpawnType.Targeting
+            || (skillData.effectPrefab != null
+                && skillData.effectPrefab.GetComponent<Damager>() != null
+                && skillData.effectPrefab.GetComponent<Collider>() != null))
+            return false;
+
+        string key = skillData.name.ToLowerInvariant();
+        return key.Contains("hawooreun")
+            || key.Contains("hawooleun")
+            || key.Contains("haurn")
+            || key.Contains("rosa");
+    }
+
+    public void SetRuntimeSkillLevel(int level)
+    {
+        runtimeSkillLevel = Mathf.Max(1, level);
+    }
+
+    private IDamageable ResolveDamageable(Collider hitCollider)
+    {
+        if (hitCollider == null)
+            return null;
+
+        return DamageableResolver.Resolve(hitCollider);
+    }
+
+    private Vector3 GetAimForward()
+    {
+        CharacterAnimationController animationController = GetComponent<CharacterAnimationController>();
+        Vector3 dir = animationController != null
+            ? animationController.GetActionForward()
+            : transform.forward;
+        dir.y = 0f;
+        return dir.sqrMagnitude > 0.001f ? dir.normalized : Vector3.forward;
+    }
+
+    private Vector3 GetSpawnPosition(Vector3 localOffset)
+    {
+        return transform.position + GetActionOffset(localOffset);
+    }
+
+    private Vector3 GetActionOffset(Vector3 localOffset)
+    {
+        CharacterAnimationController animationController = GetComponent<CharacterAnimationController>();
+        return animationController != null
+            ? animationController.TransformActionOffset(localOffset)
+            : transform.TransformDirection(localOffset);
+    }
+
+    private Quaternion GetActionRotation()
+    {
+        CharacterAnimationController animationController = GetComponent<CharacterAnimationController>();
+        return animationController != null
+            ? animationController.LockedActionRotation
+            : transform.rotation;
+    }
+    #endregion
+
+    #region Lifetime
+    private void ApplyLifetime(GameObject go, SkillData skillData)
+    {
+        if (skillData.lifeTime > 0f)
+        {
+            Destroy(go, skillData.lifeTime);
+        }
+    }
+    #endregion
+
+    private void QueueAnimationEventFallback()
+    {
+        if (!useAnimationEventFallback || data == null)
+            return;
+
+        if (animationFallbackCoroutine != null)
+            StopCoroutine(animationFallbackCoroutine);
+
+        animationFallbackCoroutine = StartCoroutine(AnimationEventFallbackRoutine());
+    }
+
+    private IEnumerator AnimationEventFallbackRoutine()
+    {
+        float startedAt = Time.time;
+        // Allow the Animator to enter the requested state before inspecting its events.
+        yield return null;
+        float delay = animationEventFallbackDelay;
+        Animator animator = GetComponent<Animator>();
+        if (animator != null && animator.runtimeAnimatorController != null)
+        {
+            bool transitioning = animator.IsInTransition(0);
+            AnimatorClipInfo[] clips = transitioning ? animator.GetNextAnimatorClipInfo(0) : animator.GetCurrentAnimatorClipInfo(0);
+            AnimatorStateInfo info = transitioning ? animator.GetNextAnimatorStateInfo(0) : animator.GetCurrentAnimatorStateInfo(0);
+            string eventName = slot == SkillSlot.Basic ? "AnimEvent_Basic" : slot == SkillSlot.Skill1
+                ? "AnimEvent_Skill1" : slot == SkillSlot.Skill2 ? "AnimEvent_Skill2" : "AnimEvent_Ultimate";
+            foreach (AnimatorClipInfo clip in clips)
+            {
+                foreach (AnimationEvent animationEvent in clip.clip.events)
+                {
+                    if (animationEvent.functionName != eventName) continue;
+                    float playbackSpeed = Mathf.Max(0.01f, Mathf.Abs(info.speed * info.speedMultiplier * animator.speed));
+                    float remaining = (animationEvent.time - Mathf.Max(0f, info.normalizedTime) * clip.clip.length) / playbackSpeed;
+                    // Authored contact wins; the timer only covers a missing callback.
+                    delay = Mathf.Max(delay, Time.time - startedAt + remaining + 0.08f);
+                    break;
+                }
+            }
+        }
+        float remainingDelay = delay - (Time.time - startedAt);
+        if (remainingDelay > 0f) yield return new WaitForSeconds(remainingDelay);
+
+        if (waitingForAnimationEvent)
+            ExecuteEffect();
+
+        animationFallbackCoroutine = null;
+    }
+
+    private void OnDisable()
+    {
+        CancelPendingExecution();
+    }
+}

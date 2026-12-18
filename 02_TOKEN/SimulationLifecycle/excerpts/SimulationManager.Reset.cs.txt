@@ -1,0 +1,53 @@
+// Excerpt: not a standalone-compilable source file.
+// Simulation reset and authored result-output cleanup.
+// Original repository-relative path: GameJamDO_Project/Assets/JUN/Script/Simulation/SimulationManager.cs
+// Unselected regions are intentionally omitted without changing selected code.
+
+// Original lines 205-232
+        public void ResetSimulation()
+        {
+            if (simulationCoroutine != null)
+            {
+                StopCoroutine(simulationCoroutine);
+                simulationCoroutine = null;
+            }
+
+            if (suspectPostKillCoroutine != null)
+            {
+                StopCoroutine(suspectPostKillCoroutine);
+                suspectPostKillCoroutine = null;
+            }
+
+            IsSimulating = false;
+            HasSimulationResults = false;
+            CurrentVictimMovementState = VictimMovementState.Alive;
+
+            ClearResultOutputs();
+            pathRunner?.ResetTargets(suspectPath, victimPath);
+            RestoreCharacterVisuals();
+            RestoreReconstructionPresentation();
+            RestoreReconstructionMode();
+
+            LogStep(
+                "Reset complete. Path points, Kill Point, placements, rotations, and interactions were preserved.");
+            SimulationReset?.Invoke();
+        }
+
+// ... omitted: unrelated original members ...
+
+// Original lines 934-948
+        private void ClearResultOutputs()
+        {
+            StopAllSimulationAudio();
+            weaponThrower?.ResetWeaponVisual();
+            evidenceSpawner?.ClearSpawnedEvidence();
+
+            foreach (SimulationReactionTarget reactionTarget in reactionTargets)
+            {
+                reactionTarget?.ResetReaction();
+            }
+
+            if (autoResetKnownObjectStates)
+            {
+                ResetKnownObjectStates();
+            }

@@ -1,0 +1,54 @@
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using System.Collections;
+
+public class GameManager : MonoBehaviour
+{
+    private const string CharacterStationSceneName = "CharacterStation";
+    private const string CharacterStationLayerName = "CharacterStation";
+    private static AsyncOperation characterStationLoadOperation;
+
+    void Start()
+    {
+        StartCoroutine(EnsureCharacterStationLoaded());
+    }
+
+    public static IEnumerator EnsureCharacterStationLoaded()
+    {
+        if (!SceneManager.GetSceneByName(CharacterStationSceneName).isLoaded)
+        {
+            if (characterStationLoadOperation == null)
+                characterStationLoadOperation = SceneManager.LoadSceneAsync(CharacterStationSceneName, LoadSceneMode.Additive);
+
+            while (!characterStationLoadOperation.isDone)
+                yield return null;
+
+            characterStationLoadOperation = null;
+        }
+
+        ExcludeCharacterStationLayerFromMainCameras();
+
+        while (ModelManager.Instance == null)
+            yield return null;
+    }
+
+    public static void ExcludeCharacterStationLayerFromMainCameras()
+    {
+        int stationLayer = LayerMask.NameToLayer(CharacterStationLayerName);
+        if (stationLayer < 0)
+        {
+            Debug.LogWarning($"Layer '{CharacterStationLayerName}' does not exist. Character station cannot be isolated from the main scene.");
+            return;
+        }
+
+        int stationLayerMask = 1 << stationLayer;
+
+        foreach (Camera camera in Camera.allCameras)
+        {
+            if (camera == null || camera.gameObject.scene.name == CharacterStationSceneName)
+                continue;
+
+            camera.cullingMask &= ~stationLayerMask;
+        }
+    }
+}

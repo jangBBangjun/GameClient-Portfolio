@@ -1,0 +1,49 @@
+using System;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+[RequireComponent(typeof(Button))]
+public class DialogueChoiceButton : MonoBehaviour
+{
+    [SerializeField] private TextMeshProUGUI label;
+
+    private Button button;
+    private Action onClick;
+
+    private void Awake()
+    {
+        button = GetComponent<Button>();
+
+        if (label == null)
+            label = GetComponentInChildren<TextMeshProUGUI>(true);
+
+        button.onClick.AddListener(HandleClick);
+    }
+
+    private void OnDestroy()
+    {
+        if (button != null)
+            button.onClick.RemoveListener(HandleClick);
+    }
+
+    public void Bind(string text, Action clickAction)
+    {
+        if (button == null)
+            button = GetComponent<Button>();
+
+        if (label == null)
+            label = GetComponentInChildren<TextMeshProUGUI>(true);
+
+        if (label != null)
+            label.text = text;
+
+        onClick = clickAction;
+        gameObject.SetActive(true);
+    }
+
+    private void HandleClick()
+    {
+        onClick?.Invoke();
+    }
+}

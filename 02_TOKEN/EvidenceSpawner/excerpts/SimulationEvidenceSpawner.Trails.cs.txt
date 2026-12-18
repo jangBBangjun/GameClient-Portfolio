@@ -1,0 +1,92 @@
+// Excerpt: not a standalone-compilable source file.
+// Trail begin/update, drag-mark segment generation, and spawned-evidence cleanup.
+// Original repository-relative path: GameJamDO_Project/Assets/JUN/Script/Simulation/SimulationEvidenceSpawner.cs
+// Unselected regions are intentionally omitted without changing selected code.
+
+// Original lines 376-443
+        public void BeginTrail(
+            SimulationEvidenceType evidenceType,
+            Vector3 position,
+            Quaternion direction)
+        {
+            if (evidenceType == SimulationEvidenceType.ImpactBlood)
+            {
+                return;
+            }
+
+            distanceSinceLastSpawn[evidenceType] = 0f;
+            footprintStepIndices[evidenceType] = 0;
+            if (evidenceType == SimulationEvidenceType.VictimDeadDragMark)
+            {
+                return;
+            }
+
+            SpawnEvidence(evidenceType, position, direction, GetFallbackName(evidenceType));
+        }
+
+        public void SpawnDragMarksForSegment(Vector3 segmentStart, Vector3 segmentEnd)
+        {
+            Vector3 movement = segmentEnd - segmentStart;
+            float distance = movement.magnitude;
+            if (distance <= 0.000001f)
+            {
+                return;
+            }
+
+            Quaternion direction = Quaternion.LookRotation(
+                movement / distance,
+                Vector3.up);
+            SpawnEvidence(
+                SimulationEvidenceType.VictimDeadDragMark,
+                Vector3.Lerp(segmentStart, segmentEnd, 0.5f),
+                direction,
+                "VictimDeadDragMark");
+        }
+
+        public void UpdateTrail(
+            SimulationEvidenceType evidenceType,
+            Vector3 previousPosition,
+            Vector3 currentPosition)
+        {
+            EvidenceSpawnSettings settings = GetSettings(evidenceType);
+            if (settings == null || evidenceType == SimulationEvidenceType.ImpactBlood)
+            {
+                return;
+            }
+
+            Vector3 movement = currentPosition - previousPosition;
+            float remainingDistance = movement.magnitude;
+            if (remainingDistance <= 0.000001f)
+            {
+                return;
+            }
+
+            Quaternion rotation = Quaternion.LookRotation(
+                movement / remainingDistance,
+                Vector3.up);
+            float carriedDistance = distanceSinceLastSpawn.TryGetValue(
+                evidenceType,
+                out float value)
+                ? value
+                : 0f;
+
+            Vector3 direction = movement / remainingDistance;
+            Vector3 cursor = previousPosition;
+
+// ... omitted: unrelated original members ...
+
+// Original lines 464-477
+        public void ClearSpawnedEvidence()
+        {
+            foreach (GameObject evidence in spawnedEvidence)
+            {
+                if (evidence != null)
+                {
+                    Destroy(evidence);
+                }
+            }
+
+            spawnedEvidence.Clear();
+            distanceSinceLastSpawn.Clear();
+            footprintStepIndices.Clear();
+            loggedFallbackTypes.Clear();

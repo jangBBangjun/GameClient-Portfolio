@@ -1,0 +1,365 @@
+// Excerpt: not a standalone-compilable source file.
+// Tag request, slot save/restore, respawn, death fallback, and party-wipe branch.
+// Original repository-relative path: ProjectDorO/Assets/Scripts/JUN/Manager/PartyManager.cs
+// Unselected regions are intentionally omitted without changing selected code.
+
+// Original lines 1-84
+using System;
+using System.Collections.Generic;
+using ProjectDorO.Tutorial;
+using UnityEngine;
+
+public class PartyManager : MonoBehaviour
+{
+    private const int MaxPartySlots = 4;
+    private const int EmptyHp = -1;
+
+    [Header("Data Driven Party")]
+    [SerializeField] private bool spawnPartyFromData = true;
+    [SerializeField] private PlayerCharacterManager playerCharacterManager;
+    [SerializeField] private List<CharacterData> initialPartyData;
+    [SerializeField] private Transform partySpawnRoot;
+    [SerializeField] private List<Transform> partySpawnSlots;
+    [SerializeField] private bool disableLegacySceneMembersWhenSpawning = true;
+
+    [Header("Initial Slot Members (1 to 4)")]
+    [SerializeField] private List<CharacterControlRoot> initialSlotMembers;
+
+    [SerializeField] private CameraManager cameraManager;
+    [SerializeField] private Sub_UiManager uiManager;
+    [SerializeField] private DungeonResultUI resultUI;
+
+    private readonly List<CharacterControlRoot> slotMembers = new List<CharacterControlRoot>(MaxPartySlots);
+    private readonly List<int> slotUiIndices = new List<int>(MaxPartySlots);
+    private readonly List<CharacterInstance> currentParty = new List<CharacterInstance>(MaxPartySlots);
+    private readonly HashSet<int> deadSlots = new HashSet<int>();
+    private readonly int[] slotCurrentHp = new int[MaxPartySlots];
+    private readonly int[] slotMaxHp = new int[MaxPartySlots];
+    private readonly Dictionary<CharacterData, Dictionary<SkillData, float>> skillCooldowns =
+        new Dictionary<CharacterData, Dictionary<SkillData, float>>();
+
+    private CharacterControlRoot currentLeader;
+    private int currentActiveSlotIndex = -1;
+    private PlayerInputReader inputReader;
+    private Transform leaderSlotAnchor;
+    private bool initialized;
+    private bool hasExplicitPartyConfiguration;
+
+    public CharacterControlRoot CurrentLeader => currentLeader;
+    public int CurrentActiveSlotIndex => currentActiveSlotIndex;
+    public int PartySlotCount => MaxPartySlots;
+    public Transform LeaderSlotAnchor => leaderSlotAnchor;
+    public IReadOnlyList<CharacterInstance> CurrentParty => currentParty;
+    public event Action Changed;
+
+    public bool TryGetSlotHealth(int slotIndex, out int currentHp, out int maxHp)
+    {
+        currentHp = 0;
+        maxHp = 1;
+
+        if (slotIndex < 0 || slotIndex >= MaxPartySlots)
+            return false;
+
+        if (slotIndex == currentActiveSlotIndex && currentLeader != null)
+        {
+            CharacterHealth activeHealth = currentLeader.GetComponent<CharacterHealth>();
+            if (activeHealth == null)
+                activeHealth = currentLeader.GetComponentInChildren<CharacterHealth>(true);
+
+            if (activeHealth != null)
+            {
+                currentHp = activeHealth.CurrentHP;
+                maxHp = Mathf.Max(1, activeHealth.MaxHP);
+                return true;
+            }
+        }
+
+        if (slotCurrentHp[slotIndex] != EmptyHp && slotMaxHp[slotIndex] > 0)
+        {
+            currentHp = slotCurrentHp[slotIndex];
+            maxHp = slotMaxHp[slotIndex];
+            return true;
+        }
+
+        if (slotIndex >= currentParty.Count || !IsValidCharacter(currentParty[slotIndex]))
+            return false;
+
+        maxHp = Mathf.Max(1, StatCalculator.GetHP(currentParty[slotIndex]));
+        currentHp = maxHp;
+        return true;
+    }
+
+// ... omitted: unrelated original members ...
+
+// Original lines 171-203
+    public void Initialize(PlayerInputReader reader)
+    {
+        if (initialized)
+            return;
+
+        inputReader = reader != null ? reader : FindFirstObjectByType<PlayerInputReader>();
+        InitializeSlots();
+        initialized = true;
+        NotifyChanged();
+    }
+
+    public void TagToSlot(int slotIndex)
+    {
+        if (!initialized)
+            Initialize(inputReader);
+
+        if (!CanUseSlot(slotIndex) || slotIndex == currentActiveSlotIndex)
+            return;
+
+        Vector3 position = GetActivePosition();
+        Quaternion rotation = GetActiveRotation();
+
+        SaveActiveSlotState();
+        DestroyActiveCharacter();
+        SpawnActiveSlot(slotIndex, position, rotation);
+        RefreshAllUI();
+        NotifyChanged();
+    }
+
+    public void TagToPartySlot(int partySlotIndex)
+    {
+        TagToSlot(partySlotIndex);
+    }
+
+// ... omitted: unrelated original members ...
+
+// Original lines 280-365
+    private void RebuildActiveCharacter(int preferredSlot = -1)
+    {
+        GetInitialSpawnPose(out Vector3 position, out Quaternion rotation);
+        RebuildActiveCharacterAt(preferredSlot, position, rotation);
+    }
+
+    private void RebuildActiveCharacterAt(int preferredSlot, Vector3 position, Quaternion rotation)
+    {
+        ClearActiveCharacter();
+        EnsureSlotLists();
+
+        int slotIndex = CanUseSlot(preferredSlot) ? preferredSlot : FindFirstUsableSlotIndex();
+        if (slotIndex < 0)
+        {
+            RefreshAllUI();
+            return;
+        }
+
+        SpawnActiveSlot(slotIndex, position, rotation);
+        RefreshAllUI();
+    }
+
+    private void SpawnActiveSlot(int slotIndex, Vector3 position, Quaternion rotation)
+    {
+        if (!CanUseSlot(slotIndex))
+            return;
+
+        CharacterInstance character = currentParty[slotIndex];
+        CharacterControlRoot member = SpawnPartyMember(character, slotIndex, position, rotation);
+        if (member == null)
+            return;
+
+        currentActiveSlotIndex = slotIndex;
+        currentLeader = member;
+        slotMembers[slotIndex] = member;
+        slotUiIndices[slotIndex] = slotIndex;
+
+        RestoreSlotState(slotIndex, member);
+        RegisterDeath(member, slotIndex);
+        member.EnableControl(inputReader);
+
+        EnsureLeaderSlotAnchor();
+        UpdateLeaderSlotAnchor();
+        SetCameraTarget();
+    }
+
+    private CharacterControlRoot SpawnPartyMember(CharacterInstance character, int slotIndex, Vector3 position, Quaternion rotation)
+    {
+        if (!IsValidCharacter(character))
+            return null;
+
+        GameObject gameplayPrefab = GetGameplayPrefab(character.data);
+        if (gameplayPrefab == null)
+            return null;
+
+        GameObject instance = Instantiate(gameplayPrefab, position, rotation, partySpawnRoot);
+        instance.name = $"{character.data.characterName}_ActiveSlot_{slotIndex + 1}";
+
+        if (!instance.TryGetComponent(out CharacterControlRoot controlRoot))
+            controlRoot = instance.GetComponentInChildren<CharacterControlRoot>(true);
+
+        if (controlRoot == null)
+        {
+            Debug.LogWarning($"Party prefab '{gameplayPrefab.name}' does not have a CharacterControlRoot component.");
+            Destroy(instance);
+            return null;
+        }
+
+        ConfigureRuntimeReferences(controlRoot, character);
+        return controlRoot;
+    }
+
+    private void DestroyActiveCharacter()
+    {
+        if (currentLeader != null)
+            Destroy(currentLeader.gameObject);
+
+        if (currentActiveSlotIndex >= 0 && currentActiveSlotIndex < slotMembers.Count)
+            slotMembers[currentActiveSlotIndex] = null;
+
+        currentLeader = null;
+        currentActiveSlotIndex = -1;
+    }
+
+    private void ClearActiveCharacter()
+    {
+
+// ... omitted: unrelated original members ...
+
+// Original lines 372-466
+    private void SaveActiveSlotState()
+    {
+        if (currentActiveSlotIndex < 0 || currentLeader == null)
+            return;
+
+        SaveSlotState(currentActiveSlotIndex, currentLeader);
+    }
+
+    private void SaveSlotState(int slotIndex, CharacterControlRoot member)
+    {
+        if (slotIndex < 0 || slotIndex >= MaxPartySlots || member == null)
+            return;
+
+        if (slotIndex < currentParty.Count && IsValidCharacter(currentParty[slotIndex]))
+        {
+            CharacterData character = currentParty[slotIndex].data;
+            if (!skillCooldowns.TryGetValue(character, out var cooldowns))
+                skillCooldowns[character] = cooldowns = new Dictionary<SkillData, float>();
+            foreach (BaseSkill skill in member.GetComponentsInChildren<BaseSkill>(true))
+                if (skill.SkillData != null)
+                    cooldowns[skill.SkillData] = skill.CooldownUntil;
+        }
+
+        if (!member.TryGetComponent(out CharacterHealth health))
+            return;
+
+        slotCurrentHp[slotIndex] = health.CurrentHP;
+        slotMaxHp[slotIndex] = health.MaxHP;
+
+        if (health.IsDead || health.CurrentHP <= 0)
+            deadSlots.Add(slotIndex);
+    }
+
+    private void RestoreSlotState(int slotIndex, CharacterControlRoot member)
+    {
+        if (slotIndex < 0 || slotIndex >= MaxPartySlots || member == null)
+            return;
+
+        if (slotIndex < currentParty.Count && IsValidCharacter(currentParty[slotIndex])
+            && skillCooldowns.TryGetValue(currentParty[slotIndex].data, out var cooldowns))
+            foreach (BaseSkill skill in member.GetComponentsInChildren<BaseSkill>(true))
+                if (skill.SkillData != null && cooldowns.TryGetValue(skill.SkillData, out float readyAt))
+                    skill.RestoreCooldownUntil(readyAt);
+
+        if (!member.TryGetComponent(out CharacterHealth health))
+            return;
+
+        if (slotCurrentHp[slotIndex] == EmptyHp)
+        {
+            slotCurrentHp[slotIndex] = health.CurrentHP;
+            slotMaxHp[slotIndex] = health.MaxHP;
+            return;
+        }
+
+        health.RestoreHP(slotCurrentHp[slotIndex]);
+        slotMaxHp[slotIndex] = health.MaxHP;
+    }
+
+    private void RegisterDeath(CharacterControlRoot member, int slotIndex)
+    {
+        if (member == null || !member.TryGetComponent(out CharacterHealth health))
+            return;
+
+        health.OnDead.AddListener(() => OnActiveMemberDead(member, slotIndex));
+    }
+
+    private void OnActiveMemberDead(CharacterControlRoot member, int slotIndex)
+    {
+        if (member == null || slotIndex != currentActiveSlotIndex)
+            return;
+
+        SaveSlotState(slotIndex, member);
+        deadSlots.Add(slotIndex);
+        member.DisableControl();
+
+        if (!HasAnyUsablePartySlot())
+        {
+            ShowFailure();
+            return;
+        }
+
+        int nextSlot = FindFirstUsableSlotIndex();
+        if (nextSlot < 0)
+        {
+            ShowFailure();
+            return;
+        }
+
+        Vector3 position = member.transform.position;
+        Quaternion rotation = member.transform.rotation;
+        DestroyActiveCharacter();
+        SpawnActiveSlot(nextSlot, position, rotation);
+        RefreshAllUI();
+        NotifyChanged();
+    }
+
+// ... omitted: unrelated original members ...
+
+// Original lines 572-605
+    private bool HasAnyUsablePartySlot()
+    {
+        return FindFirstUsableSlotIndex() >= 0;
+    }
+
+    private int FindFirstUsableSlotIndex()
+    {
+        for (int i = 0; i < currentParty.Count && i < MaxPartySlots; i++)
+        {
+            if (CanUseSlot(i))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private bool CanUseSlot(int slotIndex)
+    {
+        return slotIndex >= 0
+            && slotIndex < currentParty.Count
+            && slotIndex < MaxPartySlots
+            && IsValidCharacter(currentParty[slotIndex])
+            && !deadSlots.Contains(slotIndex);
+    }
+
+    private bool IsValidCharacter(CharacterInstance character)
+    {
+        return character != null && character.data != null && character.isOwned;
+    }
+
+    private bool IsDead(CharacterControlRoot member)
+    {
+        return member == null || (member.TryGetComponent(out CharacterHealth health) && health.IsDead);
+    }
+
+// ... omitted: unrelated original members ...
+
+// Original lines 879-885
+    private void ShowFailure()
+    {
+        EnsureUIReferences();
+
+        if (resultUI != null)
+            resultUI.ShowFailure();
+    }

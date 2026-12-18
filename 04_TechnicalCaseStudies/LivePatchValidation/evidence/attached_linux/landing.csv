@@ -1,0 +1,13 @@
+scenario,policy,status,y,supported,pass
+stable,legacy,land,8,1,1
+stable,revalidate,land,8,1,1
+removed_before_plan,legacy,recover,0,1,1
+removed_before_plan,revalidate,recover,0,1,1
+removed_after_plan,legacy,land,-2,0,0
+removed_after_plan,revalidate,recover,0,1,1
+removed_same_tick_before_commit,legacy,land,-2,0,0
+removed_same_tick_before_commit,revalidate,recover,0,1,1
+removed_after_commit,legacy,land,-2,0,0
+removed_after_commit,revalidate,recover,0,1,1
+removed_without_fallback,legacy,land,-2,0,0
+removed_without_fallback,revalidate,cancel,12,1,1

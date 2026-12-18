@@ -1,0 +1,27 @@
+using UnityEngine;
+public enum TeamType
+{
+    Player,
+    Enemy,
+    Neutral
+}
+public interface IDamageable
+{
+    TeamType Team { get; }
+    void TakeDamage(DamageData data);
+}
+
+public static class DamageableResolver
+{
+    public static IDamageable Resolve(Collider hitCollider)
+    {
+        if (hitCollider == null)
+            return null;
+
+        DefenseEnemy defenseEnemy = hitCollider.GetComponentInParent<DefenseEnemy>();
+        if (defenseEnemy != null)
+            return defenseEnemy;
+
+        return hitCollider.GetComponentInParent<IDamageable>();
+    }
+}

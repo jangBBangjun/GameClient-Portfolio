@@ -1,0 +1,51 @@
+// Excerpt: not a standalone-compilable source file.
+// Suspect selection and route candidate commit methods.
+// Original repository-relative path: GameJamDO_Project/Assets/JUN/Script/Reconstruction/ReconstructionSequenceEditor.cs
+// Unselected regions are intentionally omitted without changing selected code.
+
+// Original lines 239-255
+        public void SelectSuspect(int candidateIndex)
+        {
+            if (candidateIndex < 0 || candidateIndex >= suspectCandidates.Count ||
+                suspectCandidates[candidateIndex] == null)
+            {
+                SetStatus($"Suspect index {candidateIndex} is not configured.", true);
+                return;
+            }
+
+            PrepareForEditing();
+            SuspectData suspect = suspectCandidates[candidateIndex];
+            suspectRoute.SetSelectedSuspect(suspect);
+            InvalidateConfirmation();
+            SetStatus(
+                $"Selected {suspect.DisplayName}: {suspect.HeightCm:0} cm, " +
+                $"Strength {suspect.Strength}, {suspect.DominantHand}-handed. Route preserved.");
+        }
+
+// ... omitted: unrelated original members ...
+
+// Original lines 831-854
+        private void CommitCandidate()
+        {
+            SimulationActorType actor = CurrentMode == ReconstructionEditingMode.VictimRoute
+                ? SimulationActorType.Victim
+                : SimulationActorType.Suspect;
+
+            if (candidateWillAppend)
+            {
+                ReconstructionRouteMarker marker = CreateRuntimeMoveMarker(
+                    actor,
+                    candidateMoveIndex,
+                    candidateNode);
+                ReconstructionRoutePointData data =
+                    new ReconstructionRoutePointData(candidateNode, marker);
+                if (actor == SimulationActorType.Suspect)
+                {
+                    suspectRoute.MutableMovePoints.Add(data);
+                }
+                else
+                {
+                    victimRoute.MutableMovePoints.Add(data);
+                }
+
+                SelectMarker(marker);

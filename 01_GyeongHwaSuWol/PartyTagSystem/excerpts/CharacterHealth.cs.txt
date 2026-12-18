@@ -1,0 +1,136 @@
+using UnityEngine;
+using UnityEngine.Events;
+
+public class CharacterHealth : MonoBehaviour, IDamageable
+{
+    [Header("Health")]
+    [SerializeField] private int maxHP = 100;
+    private int currentHP;
+    private bool isDead;
+
+    [Header("Team")]
+    [SerializeField] private TeamType team;
+    [SerializeField] private CharacterAnimationController animationController;
+
+    [Header("Hit Reaction")]
+    [SerializeField, Min(0f)] private float hitReactionCooldown = 0.8f;
+
+    [Header("Damage Text")]
+    [SerializeField] private DamageTextPopup damageTextPrefab;
+    [SerializeField] private Transform damageTextSpawnPoint;
+    [SerializeField] private Vector3 damageTextOffset = new Vector3(0f, 0.1f, 0f);
+
+    public TeamType Team => team;
+    public int CurrentHP => currentHP;
+    public int MaxHP => maxHP;
+    public bool IsDead => isDead;
+
+    public UnityEvent<int, int> OnHealthChanged;
+    public UnityEvent OnDead;
+
+    private float nextHitReactionTime;
+
+    private void Awake()
+    {
+        if (animationController == null)
+            animationController = GetComponent<CharacterAnimationController>();
+
+        currentHP = maxHP;
+        isDead = false;
+        OnHealthChanged?.Invoke(currentHP, maxHP);
+    }
+
+    public void TakeDamage(DamageData data)
+    {
+        if (isDead)
+            return;
+
+        if (!CanBeDamagedBy(data.attacker))
+            return;
+
+        int previousHP = currentHP;
+        currentHP -= data.damageAmount;
+        currentHP = Mathf.Max(currentHP, 0);
+        int appliedDamage = Mathf.Max(0, previousHP - currentHP);
+
+        ShowDamageText(data, appliedDamage);
+        Debug.Log($"{gameObject.name} HP: {currentHP}");
+        OnHealthChanged?.Invoke(currentHP, maxHP);
+
+        if (currentHP <= 0)
+            Die();
+        else if (Time.time >= nextHitReactionTime)
+        {
+            nextHitReactionTime = Time.time + hitReactionCooldown;
+            animationController?.PlayHit();
+        }
+    }
+
+    private bool CanBeDamagedBy(GameObject attacker)
+    {
+        if (attacker == null) return false;
+        IDamageable attackerDmg = attacker.GetComponentInParent<IDamageable>();
+        if (attackerDmg == null)
+            attackerDmg = attacker.GetComponentInChildren<IDamageable>();
+        if (attackerDmg == null) return false;
+        return attackerDmg.Team != Team;
+    }
+
+    private void Die()
+    {
+        if (isDead)
+            return;
+
+        isDead = true;
+        animationController?.PlayDeath();
+        OnDead?.Invoke();
+        // Animation, disable, or respawn hooks can be added here.
+    }
+
+    public void RestoreHP(int hp)
+    {
+        currentHP = Mathf.Clamp(hp, 0, maxHP);
+        isDead = currentHP <= 0;
+        nextHitReactionTime = 0f;
+        if (isDead)
+            animationController?.PlayDeath();
+        OnHealthChanged?.Invoke(currentHP, maxHP);
+    }
+
+    private void ShowDamageText(DamageData data, int displayDamage)
+    {
+        if (team != TeamType.Enemy || damageTextPrefab == null || displayDamage <= 0)
+            return;
+
+        data.damageAmount = displayDamage;
+        DamageTextPopup popup = Instantiate(
+            damageTextPrefab,
+            ResolveDamageTextPosition(),
+            Quaternion.identity);
+
+        if (popup != null)
+            popup.Play(data);
+    }
+
+    private Vector3 ResolveDamageTextPosition()
+    {
+        if (damageTextSpawnPoint != null)
+            return damageTextSpawnPoint.position + damageTextOffset;
+
+        Collider bodyCollider = GetComponent<Collider>();
+        if (bodyCollider != null)
+        {
+            Bounds bounds = bodyCollider.bounds;
+            return new Vector3(bounds.center.x, bounds.max.y, bounds.center.z) + damageTextOffset;
+        }
+
+        Renderer bodyRenderer = GetComponentInChildren<Renderer>();
+        if (bodyRenderer != null)
+        {
+            Bounds bounds = bodyRenderer.bounds;
+            return new Vector3(bounds.center.x, bounds.max.y, bounds.center.z) + damageTextOffset;
+        }
+
+        return transform.position + Vector3.up + damageTextOffset;
+    }
+}

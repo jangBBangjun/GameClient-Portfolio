@@ -1,0 +1,34 @@
+using UnityEngine;
+
+public abstract class BaseSkill : MonoBehaviour, ISkill
+{
+    [SerializeField] protected SkillData data;
+
+    protected float lastUsedTime = float.NegativeInfinity;
+    public SkillData SkillData => data;
+    public float CooldownUntil => lastUsedTime + CooldownDuration;
+
+    public float CooldownRemaining =>
+        Mathf.Max(0, CooldownUntil - Time.time);
+
+    public float CooldownDuration => data != null ? Mathf.Max(0f, data.cooldown) : 0f;
+
+    public void StartCooldown() => lastUsedTime = Time.time;
+    public void RestoreCooldownUntil(float readyAt) => lastUsedTime = readyAt - CooldownDuration;
+
+    public bool CanExecute()
+    {
+        return data != null && Time.time >= CooldownUntil;
+    }
+
+    public void Execute()
+    {
+        if (!CanExecute())
+            return;
+
+        StartCooldown();
+        OnExecute();
+    }
+
+    protected abstract void OnExecute();
+}

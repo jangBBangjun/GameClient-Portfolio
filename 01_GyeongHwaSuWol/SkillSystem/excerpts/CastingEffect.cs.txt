@@ -1,0 +1,34 @@
+using UnityEngine;
+using System.Collections;
+
+public class CastingEffect : MonoBehaviour
+{
+    private TestBasicSkillActive ownerSkill;
+    private ParticleSystem ps;
+    private SkillData castData;
+    private int executionVersion;
+
+    public void Init(TestBasicSkillActive skill, SkillData data, int version)
+    {
+        ownerSkill = skill;
+        castData = data;
+        executionVersion = version;
+        ps = GetComponent<ParticleSystem>();
+
+        StartCoroutine(WaitForEnd());
+    }
+
+    private IEnumerator WaitForEnd()
+    {
+        // Bound looping/misconfigured particles, but let finite casts finish naturally.
+        float timeout = Time.time + (castData != null && castData.lifeTime > 0f ? castData.lifeTime : 5f);
+        yield return null;
+        while (ps != null && ps.IsAlive(true) && Time.time < timeout)
+            yield return null;
+
+        if (ownerSkill != null)
+            ownerSkill.CompleteCasting(this, castData, executionVersion);
+
+        Destroy(gameObject);
+    }
+}

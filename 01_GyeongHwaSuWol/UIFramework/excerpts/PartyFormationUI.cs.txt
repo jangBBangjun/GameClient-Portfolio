@@ -1,0 +1,519 @@
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.Events;
+using UnityEngine.UI;
+
+public class PartyFormationUI : MonoBehaviour
+{
+    private const int MaxPartySlots = 4;
+    private const string LeavePartyText = "파티 떠나기";
+    private const string JoinPartyText = "출전";
+    private const string SwapPartyText = "교체";
+
+    [SerializeField] private PlayerCharacterManager playerManager;
+    [SerializeField] private PartyManager partyManager;
+
+    private readonly List<CharacterInstance> currentParty = new List<CharacterInstance>(MaxPartySlots);
+    private readonly List<Button> characterButtons = new List<Button>();
+    private readonly List<UnityAction> characterClickActions = new List<UnityAction>();
+    private readonly List<TMP_Text[]> characterLevelTexts = new List<TMP_Text[]>();
+    private readonly List<Image> slotImages = new List<Image>(MaxPartySlots);
+    private readonly List<Color> slotImageColors = new List<Color>(MaxPartySlots);
+    private readonly List<Button> slotButtons = new List<Button>(MaxPartySlots);
+    private readonly List<UnityAction> slotClickActions = new List<UnityAction>(MaxPartySlots);
+    private GameObject partyStationRoot;
+    private GameObject characterSelectRoot;
+    private Button actionButton;
+    private TextMeshProUGUI actionButtonText;
+    private CharacterInstance selectedCharacter;
+    private int editingSlotIndex = -1;
+    private bool isBound;
+
+    public static PartyFormationUI GetOrCreate(GameObject host)
+    {
+        if (host == null)
+            return null;
+
+        PartyFormationUI ui = host.GetComponentInChildren<PartyFormationUI>(true);
+        if (ui == null)
+            ui = host.AddComponent<PartyFormationUI>();
+
+        return ui;
+    }
+
+    public void OpenUI()
+    {
+        ResolveReferences();
+        BindSceneLayout();
+        BuildCurrentParty();
+
+        gameObject.SetActive(true);
+        SetSelectionScreenActive(false);
+        RefreshPartyPreview(true);
+    }
+
+    public void CloseUI()
+    {
+        SetSelectionScreenActive(false);
+
+        if (ModelManager.Instance != null)
+            ModelManager.Instance.HidePartyModels();
+    }
+
+    public RectTransform GetTutorialFocusTarget(string focusKey)
+    {
+        if (focusKey != "party.slot")
+            return null;
+        if (actionButton != null && actionButton.gameObject.activeInHierarchy)
+            return actionButton.transform as RectTransform;
+        return slotButtons.Count > 0 && slotButtons[0] != null
+            ? slotButtons[0].transform as RectTransform
+            : null;
+    }
+
+    private void ResolveReferences()
+    {
+        if (playerManager == null)
+            playerManager = FindFirstObjectByType<PlayerCharacterManager>();
+
+        if (partyManager == null)
+            partyManager = FindFirstObjectByType<PartyManager>();
+    }
+
+    private void BindSceneLayout()
+    {
+        if (isBound && partyStationRoot != null && characterSelectRoot != null)
+            return;
+
+        partyStationRoot = FindChild("PartyStationRoot");
+        characterSelectRoot = FindChild("CharacterSelectRoot") ?? FindChild("CharacterSellectRoot");
+        Transform panel = characterSelectRoot != null
+            ? characterSelectRoot.transform.Find("Panel") ?? characterSelectRoot.transform.Find("Pannel")
+            : null;
+
+        Transform slotRoot = partyStationRoot != null ? partyStationRoot.transform : transform;
+        UnbindSlotButtons();
+        slotImages.Clear();
+        slotImageColors.Clear();
+        for (int i = 0; i < MaxPartySlots; i++)
+        {
+            Transform slotTransform = slotRoot.Find($"Slot{i + 1}");
+            Image slotImage = slotTransform != null ? slotTransform.GetComponent<Image>() : null;
+            slotImages.Add(slotImage);
+            slotImageColors.Add(slotImage != null ? slotImage.color : Color.white);
+
+            if (slotTransform == null)
+                continue;
+
+            int slotIndex = i;
+            Button slotButton = GetOrAddButton(slotTransform.gameObject);
+            UnityAction slotClickAction = () => OpenCharacterSelect(slotIndex);
+            slotButton.onClick.AddListener(slotClickAction);
+            slotButtons.Add(slotButton);
+            slotClickActions.Add(slotClickAction);
+        }
+
+        Transform applyTransform = slotRoot.Find("Apply");
+        if (applyTransform != null)
+        {
+            Button applyButton = GetOrAddButton(applyTransform.gameObject);
+            applyButton.onClick.RemoveListener(ApplyParty);
+            applyButton.onClick.AddListener(ApplyParty);
+        }
+
+        if (panel != null)
+        {
+            Transform actionTransform = panel.Find("SellectText") ?? panel.Find("SelectText");
+            if (actionTransform != null)
+            {
+                actionButton = GetOrAddButton(actionTransform.gameObject);
+                actionButtonText = actionTransform.GetComponentInChildren<TextMeshProUGUI>(true);
+                actionButton.onClick.RemoveListener(ConfirmSelection);
+                actionButton.onClick.AddListener(ConfirmSelection);
+            }
+
+            Transform exitTransform = panel.Find("ExitBtn");
+            if (exitTransform != null)
+            {
+                Button exitButton = GetOrAddButton(exitTransform.gameObject);
+                exitButton.onClick.RemoveListener(ExitCharacterSelect);
+                exitButton.onClick.AddListener(ExitCharacterSelect);
+            }
+
+            UnbindCharacterButtons();
+            characterButtons.Clear();
+            foreach (Button button in panel.GetComponentsInChildren<Button>(true))
+            {
+                if (button.name.StartsWith("CharacterButton"))
+                    characterButtons.Add(button);
+            }
+        }
+
+        characterButtons.Sort((left, right) => GetCharacterButtonIndex(left).CompareTo(GetCharacterButtonIndex(right)));
+        if (characterButtons.Count > MaxPartySlots)
+        {
+            for (int i = MaxPartySlots; i < characterButtons.Count; i++)
+                characterButtons[i].gameObject.SetActive(false);
+
+            characterButtons.RemoveRange(MaxPartySlots, characterButtons.Count - MaxPartySlots);
+        }
+
+        characterLevelTexts.Clear();
+        for (int i = 0; i < characterButtons.Count; i++)
+        {
+            int characterIndex = i;
+            characterLevelTexts.Add(FindCharacterLevelTexts(characterButtons[i].transform));
+            UnityAction characterClickAction = () => SelectCharacter(characterIndex);
+            characterButtons[i].onClick.AddListener(characterClickAction);
+            characterClickActions.Add(characterClickAction);
+        }
+
+        isBound = partyStationRoot != null && characterSelectRoot != null && panel != null && slotButtons.Count == MaxPartySlots;
+        if (!isBound)
+            Debug.LogWarning($"{nameof(PartyFormationUI)} could not bind the complete party station layout. It will retry when reopened.", this);
+    }
+
+    private void BuildCurrentParty()
+    {
+        currentParty.Clear();
+
+        if (partyManager != null && partyManager.CurrentParty != null)
+        {
+            int count = Mathf.Min(MaxPartySlots, partyManager.CurrentParty.Count);
+            for (int i = 0; i < count; i++)
+                currentParty.Add(partyManager.CurrentParty[i]);
+        }
+
+        if (!HasAnyCharacter() && playerManager != null && playerManager.characters != null)
+        {
+            currentParty.Clear();
+            List<CharacterInstance> ownedCharacters = playerManager.GetOwnedCharacters();
+            if (ownedCharacters.Count > 0)
+                currentParty.Add(ownedCharacters[0]);
+        }
+
+        while (currentParty.Count < MaxPartySlots)
+            currentParty.Add(null);
+
+        if (currentParty.Count > MaxPartySlots)
+            currentParty.RemoveRange(MaxPartySlots, currentParty.Count - MaxPartySlots);
+
+        CompactParty();
+    }
+
+    private bool HasAnyCharacter()
+    {
+        foreach (CharacterInstance character in currentParty)
+        {
+            if (character != null && character.isOwned)
+                return true;
+        }
+
+        return false;
+    }
+
+    private void OpenCharacterSelect(int slotIndex)
+    {
+        editingSlotIndex = slotIndex;
+        selectedCharacter = currentParty[editingSlotIndex];
+        SetSelectionScreenActive(true);
+        RefreshCharacterButtons();
+        RefreshActionButton();
+        RefreshSelectionPreview();
+
+        if (ModelManager.Instance != null)
+            ModelManager.Instance.FocusPartySlot(editingSlotIndex);
+    }
+
+    private void SelectCharacter(int characterIndex)
+    {
+        CharacterInstance character = GetAvailableCharacter(characterIndex);
+        if (character == null)
+            return;
+
+        selectedCharacter = character;
+        RefreshCharacterButtons();
+        RefreshActionButton();
+        RefreshSelectionPreview();
+    }
+
+    private void ConfirmSelection()
+    {
+        if (editingSlotIndex < 0 || editingSlotIndex >= currentParty.Count)
+            return;
+
+        CharacterInstance previousCharacter = currentParty[editingSlotIndex];
+        if (selectedCharacter == previousCharacter)
+        {
+            ExitCharacterSelect();
+            return;
+        }
+        else if (selectedCharacter != null)
+        {
+            int existingSlotIndex = currentParty.IndexOf(selectedCharacter);
+            currentParty[editingSlotIndex] = selectedCharacter;
+
+            if (existingSlotIndex >= 0 && existingSlotIndex != editingSlotIndex)
+                currentParty[existingSlotIndex] = previousCharacter;
+        }
+
+        CompactParty();
+        ExitCharacterSelect();
+    }
+
+    private void ExitCharacterSelect()
+    {
+        editingSlotIndex = -1;
+        selectedCharacter = null;
+        SetSelectionScreenActive(false);
+        RefreshPartyPreview(false);
+    }
+
+    private void RefreshCharacterButtons()
+    {
+        for (int i = 0; i < characterButtons.Count; i++)
+        {
+            Button button = characterButtons[i];
+            CharacterInstance character = GetAvailableCharacter(i);
+            bool hasCharacter = character != null;
+            button.gameObject.SetActive(hasCharacter);
+
+            if (!hasCharacter)
+                continue;
+
+            TMP_Text[] levelTexts = i < characterLevelTexts.Count ? characterLevelTexts[i] : null;
+            if (levelTexts != null)
+            {
+                foreach (TMP_Text levelText in levelTexts)
+                {
+                    if (levelText != null)
+                        levelText.text = $"Lv.{character.level}";
+                }
+            }
+
+            SetSelected(button.transform, character == selectedCharacter);
+        }
+    }
+
+    private void RefreshActionButton()
+    {
+        if (actionButton == null)
+            return;
+
+        bool hasSelection = selectedCharacter != null;
+        actionButton.interactable = hasSelection;
+
+        if (actionButtonText == null)
+            return;
+
+        CharacterInstance currentSlotCharacter = editingSlotIndex >= 0 && editingSlotIndex < currentParty.Count
+            ? currentParty[editingSlotIndex]
+            : null;
+
+        if (!hasSelection || selectedCharacter == currentSlotCharacter)
+            actionButtonText.text = "\uC720\uC9C0";
+        else if (currentSlotCharacter != null || currentParty.Contains(selectedCharacter))
+            actionButtonText.text = SwapPartyText;
+        else
+            actionButtonText.text = JoinPartyText;
+    }
+
+    private void RefreshSelectionPreview()
+    {
+        if (ModelManager.Instance == null || editingSlotIndex < 0 || editingSlotIndex >= currentParty.Count)
+            return;
+
+        List<CharacterInstance> previewParty = new List<CharacterInstance>(currentParty);
+        previewParty[editingSlotIndex] = selectedCharacter;
+        CompactParty(previewParty);
+        ModelManager.Instance.ShowPartyModels(previewParty);
+    }
+
+    private void RefreshPartyPreview(bool immediateOverview)
+    {
+        if (ModelManager.Instance == null)
+            return;
+
+        ModelManager.Instance.ShowPartyModels(currentParty);
+        if (immediateOverview)
+            ModelManager.Instance.ShowPartyOverviewImmediate();
+        else
+            ModelManager.Instance.ShowPartyOverview();
+
+        RefreshSlotImages();
+    }
+
+    private void RefreshSlotImages()
+    {
+        for (int i = 0; i < slotImages.Count; i++)
+        {
+            Image slotImage = slotImages[i];
+            if (slotImage == null)
+                continue;
+
+            Color color = slotImageColors[i];
+            color.a = i < currentParty.Count && currentParty[i] != null ? 0f : slotImageColors[i].a;
+            slotImage.color = color;
+        }
+    }
+
+    private CharacterInstance GetAvailableCharacter(int index)
+    {
+        if (playerManager == null || index < 0)
+            return null;
+
+        List<CharacterInstance> ownedCharacters = playerManager.GetOwnedCharacters();
+        return index < ownedCharacters.Count ? ownedCharacters[index] : null;
+    }
+
+    private void SetSelected(Transform button, bool isSelected)
+    {
+        Transform layout = button.Find("Layout");
+        Transform selectLayout = button.Find("SelectLayout");
+
+        if (layout != null)
+            layout.gameObject.SetActive(!isSelected);
+
+        if (selectLayout != null)
+            selectLayout.gameObject.SetActive(isSelected);
+    }
+
+    private void ApplyParty()
+    {
+        if (partyManager == null)
+            partyManager = FindFirstObjectByType<PartyManager>();
+
+        if (partyManager != null)
+        {
+            CompactParty();
+            partyManager.ApplyParty(currentParty);
+
+            if (UIController.Instance != null)
+                UIController.Instance.ClosePartyUI();
+        }
+    }
+
+    private void SetSelectionScreenActive(bool active)
+    {
+        if (partyStationRoot != null)
+            partyStationRoot.SetActive(!active);
+
+        if (characterSelectRoot != null)
+        {
+            characterSelectRoot.SetActive(active);
+            if (active)
+                characterSelectRoot.transform.SetAsLastSibling();
+        }
+
+    }
+
+    private void UnbindSlotButtons()
+    {
+        int count = Mathf.Min(slotButtons.Count, slotClickActions.Count);
+        for (int i = 0; i < count; i++)
+        {
+            if (slotButtons[i] != null)
+                slotButtons[i].onClick.RemoveListener(slotClickActions[i]);
+        }
+
+        slotButtons.Clear();
+        slotClickActions.Clear();
+    }
+
+    private void UnbindCharacterButtons()
+    {
+        int count = Mathf.Min(characterButtons.Count, characterClickActions.Count);
+        for (int i = 0; i < count; i++)
+        {
+            if (characterButtons[i] != null)
+                characterButtons[i].onClick.RemoveListener(characterClickActions[i]);
+        }
+
+        characterClickActions.Clear();
+    }
+
+    private GameObject FindChild(string childName)
+    {
+        GameObject match = FindChild(transform, childName);
+        if (match != null || transform.parent == null)
+            return match;
+
+        return FindChild(transform.parent, childName);
+    }
+
+    private GameObject FindChild(Transform root, string childName)
+    {
+        foreach (Transform child in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (child.name == childName)
+                return child.gameObject;
+        }
+
+        return null;
+    }
+
+    private Button GetOrAddButton(GameObject target)
+    {
+        Button button = target.GetComponent<Button>();
+        return button != null ? button : target.AddComponent<Button>();
+    }
+
+    private TMP_Text[] FindCharacterLevelTexts(Transform button)
+    {
+        TMP_Text[] texts = button.GetComponentsInChildren<TMP_Text>(true);
+        List<TMP_Text> levelTexts = new List<TMP_Text>();
+        foreach (TMP_Text text in texts)
+        {
+            if (text.name == "Text (TMP)" || text.name.StartsWith("Text (TMP)"))
+                levelTexts.Add(text);
+        }
+
+        return levelTexts.Count > 0 ? levelTexts.ToArray() : texts;
+    }
+
+    private int GetCharacterButtonIndex(Button button)
+    {
+        if (button == null || button.name == "CharacterButton")
+            return 0;
+
+        int openParenthesis = button.name.LastIndexOf('(');
+        int closeParenthesis = button.name.LastIndexOf(')');
+        if (openParenthesis < 0 || closeParenthesis <= openParenthesis)
+            return int.MaxValue;
+
+        return int.TryParse(button.name.Substring(openParenthesis + 1, closeParenthesis - openParenthesis - 1), out int index)
+            ? index
+            : int.MaxValue;
+    }
+
+    private void CompactParty()
+    {
+        CompactParty(currentParty);
+    }
+
+    private void CompactParty(List<CharacterInstance> party)
+    {
+        if (party == null)
+            return;
+
+        while (party.Count < MaxPartySlots)
+            party.Add(null);
+
+        if (party.Count > MaxPartySlots)
+            party.RemoveRange(MaxPartySlots, party.Count - MaxPartySlots);
+
+        HashSet<CharacterInstance> usedCharacters = new HashSet<CharacterInstance>();
+        for (int i = 0; i < party.Count; i++)
+        {
+            CharacterInstance character = party[i];
+            if (character == null || !character.isOwned || usedCharacters.Contains(character))
+            {
+                party[i] = null;
+                continue;
+            }
+
+            usedCharacters.Add(character);
+        }
+    }
+}

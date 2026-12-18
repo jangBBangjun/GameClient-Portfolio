@@ -1,0 +1,5 @@
+resolution=1920x1080
+off_vs_off_changed_pixels=0
+off_vs_on_changed_pixels=180879
+on_vs_instanced_changed_pixels=0
+status=pass

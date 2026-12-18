@@ -1,0 +1,64 @@
+using UnityEngine;
+public enum SkillSpawnType
+{
+    Projectile,
+    Area,
+    Melee,
+    Targeting,
+    Just
+}
+
+[CreateAssetMenu(menuName = "Skill/Skill Data")]
+public class SkillData : ScriptableObject
+{
+    [Header("Casting")]
+    public bool useCasting;
+    public GameObject castingEffectPrefab;
+
+    [Header("Visual")]
+    public AnimationClip animation;
+    public Sprite icon;
+    public GameObject effectPrefab;
+
+    [Header("Spawn")]
+    public SkillSpawnType spawnType;
+    public Vector3 spawnOffset;
+    public float forwardOffset;
+
+    [Header("Rotation")]
+    public Vector3 spawnRotationOffset;
+
+    [Header("Projectile")]
+    public float projectileSpeed;
+
+    [Header("Area")]
+    public float duration;
+
+    [Header("Targeting")]
+    public float range;
+
+    [Header("Combo")]
+    public bool useCombo;
+    public SkillData[] comboSkills;
+    public float comboInterval = 0.2f;
+
+    [Header("Damage")]
+    public int damage;
+    public int damageGrowthPerLevel = 5;
+    public AttackType attackType;
+
+    [Header("Cooldown")]
+    public float cooldown;
+
+    [Header("Lifetime")]
+    public float lifeTime = 2f;
+
+    [Header("Growth")]
+    public int maxSkillLevel = 10;
+
+    public int GetDamageAtLevel(int level)
+    {
+        int safeLevel = Mathf.Max(1, level);
+        return damage + damageGrowthPerLevel * (safeLevel - 1);
+    }
+}

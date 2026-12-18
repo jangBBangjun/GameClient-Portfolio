@@ -1,0 +1,571 @@
+using System.Collections.Generic;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public class ModelManager : MonoBehaviour
+{
+    private const string CharacterStationLayerName = "CharacterStation";
+    private const string PartyStationLayerName = "PartyStation";
+    private const uint CharacterStationRendererLayerMask = 1u << 1;
+    private const uint PartyStationRendererLayerMask = 1u << 2;
+    private const int CharacterStationLightLayerMask = 1 << 1;
+    private const int PartyStationLightLayerMask = 1 << 2;
+    private const float PartyPreviewSpacing = 1.65f;
+    private const float PartyCameraMoveDuration = 0.3f;
+
+    public static ModelManager Instance;
+    public ReflectionProbe probe;
+
+    [Header("Character Preview")]
+    public GameObject modelViewRoot;
+    public Transform spawnPoint;
+
+    [Header("Party Preview")]
+    public GameObject partyPreviewRoot;
+    public Camera partyPreviewCamera;
+    public List<Transform> partySpawnPoints = new List<Transform>();
+    [SerializeField] private Transform overviewTarget;
+    [SerializeField] private List<Transform> slotFocusTargets = new List<Transform>();
+    [SerializeField] private float fallbackFocusLookHeight = 1.2f;
+    [SerializeField] private float fallbackFocusDistance = 2f;
+    [SerializeField] private float fallbackFocusCameraHeight = 0.2f;
+
+    Camera stationCamera;
+    int stationLayer = -1;
+    int partyLayer = -1;
+    GameObject currentModel;
+    readonly List<GameObject> currentPartyModels = new List<GameObject>();
+    Coroutine partyCameraMoveCoroutine;
+    Vector3 defaultPartyCameraPosition;
+    Quaternion defaultPartyCameraRotation;
+    bool hasDefaultPartyCameraPose;
+    readonly Dictionary<Camera, bool> cameraStatesBeforePartyPreview = new Dictionary<Camera, bool>();
+    bool hasExclusivePartyCameraOutput;
+
+    void Awake()
+    {
+        if (Instance == null)
+            Instance = this;
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        stationLayer = LayerMask.NameToLayer(CharacterStationLayerName);
+        partyLayer = LayerMask.NameToLayer(PartyStationLayerName);
+
+        if (stationLayer < 0)
+            Debug.LogWarning($"Layer '{CharacterStationLayerName}' does not exist. Character station will render with the main scene.");
+
+        if (partyLayer < 0)
+            Debug.LogWarning($"Layer '{PartyStationLayerName}' does not exist. Party station will render with the main scene.");
+
+        SetupStationRendering();
+    }
+
+    void Start()
+    {
+        if (modelViewRoot != null)
+            modelViewRoot.SetActive(false);
+
+        if (partyPreviewRoot != null)
+            partyPreviewRoot.SetActive(false);
+
+        SetCameraEnabled(stationCamera, false);
+        SetCameraEnabled(partyPreviewCamera, false);
+    }
+
+    public void ShowModel(CharacterData data)
+    {
+        ResolvePreviewReferences();
+        SetCharacterPreviewActive(true);
+        SetPartyPreviewActive(false);
+
+        if (currentModel != null)
+            Destroy(currentModel);
+
+        ClearPartyModels();
+
+        GameObject previewPrefab = data != null ? data.PreviewPrefab : null;
+        if (previewPrefab != null && spawnPoint != null)
+        {
+            currentModel = Instantiate(previewPrefab, spawnPoint);
+            currentModel.transform.localPosition = Vector3.zero;
+            currentModel.transform.localRotation = Quaternion.identity;
+            SetLayerRecursively(currentModel, stationLayer);
+            SetRenderingLayerRecursively(currentModel, CharacterStationRendererLayerMask, CharacterStationLightLayerMask, stationLayer);
+        }
+
+        if (probe != null)
+            probe.RenderProbe();
+    }
+
+    public void HideModel()
+    {
+        SetCharacterPreviewActive(false);
+    }
+
+    public void ChangeModel(CharacterData data)
+    {
+        ShowModel(data);
+    }
+
+    public void ShowPartyModels(IReadOnlyList<CharacterInstance> party)
+    {
+        ResolvePreviewReferences();
+        SetCharacterPreviewActive(false);
+        SetPartyPreviewActive(true);
+
+        if (currentModel != null)
+        {
+            Destroy(currentModel);
+            currentModel = null;
+        }
+
+        ClearPartyModels();
+
+        if (party == null)
+            return;
+
+        int count = Mathf.Min(4, party.Count);
+        float centerOffset = (count - 1) * 0.5f;
+
+        for (int i = 0; i < count; i++)
+        {
+            CharacterInstance character = party[i];
+            GameObject previewPrefab = character != null && character.data != null
+                ? character.data.PreviewPrefab
+                : null;
+
+            if (previewPrefab == null)
+                continue;
+
+            Transform slot = GetPartySpawnPoint(i);
+            GameObject model;
+            if (slot != null)
+            {
+                Transform parent = partyPreviewRoot != null ? partyPreviewRoot.transform : slot.parent;
+                model = Instantiate(previewPrefab, slot.position, slot.rotation, parent);
+            }
+            else
+            {
+                Transform parent = partyPreviewRoot != null ? partyPreviewRoot.transform : spawnPoint;
+                model = Instantiate(previewPrefab, parent);
+                model.transform.localPosition = new Vector3((i - centerOffset) * PartyPreviewSpacing, 0f, 0f);
+                model.transform.localRotation = Quaternion.identity;
+            }
+
+            model.name = $"{character.data.characterName}_PartyPreview_{i + 1}";
+            SetLayerRecursively(model, partyLayer);
+            SetRenderingLayerRecursively(model, PartyStationRendererLayerMask, PartyStationLightLayerMask, partyLayer);
+            currentPartyModels.Add(model);
+        }
+
+        if (probe != null)
+            probe.RenderProbe();
+    }
+
+    public void HidePartyModels()
+    {
+        StopPartyCameraMove();
+        ClearPartyModels();
+        SetPartyPreviewActive(false);
+    }
+
+    public void FocusPartySlot(int slotIndex)
+    {
+        ResolvePreviewReferences();
+
+        Transform target = GetPartyFocusTarget(slotIndex);
+        if (target == null || partyPreviewCamera == null)
+            return;
+
+        MovePartyCamera(target.position, target.rotation, false);
+    }
+
+    public void ShowPartyOverview()
+    {
+        ResolvePreviewReferences();
+        GetPartyOverviewPose(out Vector3 position, out Quaternion rotation);
+        MovePartyCamera(position, rotation, false);
+    }
+
+    public void ShowPartyOverviewImmediate()
+    {
+        ResolvePreviewReferences();
+        GetPartyOverviewPose(out Vector3 position, out Quaternion rotation);
+        MovePartyCamera(position, rotation, true);
+    }
+
+    void SetupStationRendering()
+    {
+        ResolvePreviewReferences();
+
+        if (modelViewRoot != null)
+        {
+            SetLayerRecursively(modelViewRoot, stationLayer);
+            SetRenderingLayerRecursively(modelViewRoot, CharacterStationRendererLayerMask, CharacterStationLightLayerMask, stationLayer);
+            stationCamera = modelViewRoot.GetComponentInChildren<Camera>(true);
+        }
+
+        ConfigureCamera(stationCamera, stationLayer);
+
+        if (probe != null && stationLayer >= 0)
+            probe.cullingMask = 1 << stationLayer;
+
+        if (partyPreviewRoot != null)
+        {
+            SetLayerRecursively(partyPreviewRoot, partyLayer);
+            SetRenderingLayerRecursively(partyPreviewRoot, PartyStationRendererLayerMask, PartyStationLightLayerMask, partyLayer);
+        }
+
+        ConfigureCamera(partyPreviewCamera, partyLayer);
+    }
+
+    void ResolvePreviewReferences()
+    {
+        if (partyPreviewRoot == null)
+            partyPreviewRoot = FindLoadedSceneObjectByName("PartyPreviewRoot");
+
+        if (partyPreviewCamera == null)
+        {
+            GameObject partyCameraObject = FindLoadedSceneObjectByName("PartyCamera");
+            if (partyCameraObject != null)
+                partyPreviewCamera = partyCameraObject.GetComponent<Camera>();
+        }
+
+        if (partyPreviewRoot != null && (partySpawnPoints == null || partySpawnPoints.Count == 0))
+        {
+            if (partySpawnPoints == null)
+                partySpawnPoints = new List<Transform>();
+
+            foreach (Transform child in partyPreviewRoot.GetComponentsInChildren<Transform>(true))
+            {
+                if (child == partyPreviewRoot.transform)
+                    continue;
+
+                if (child.name.ToLowerInvariant().StartsWith("spawnpoint"))
+                    partySpawnPoints.Add(child);
+            }
+
+            partySpawnPoints.Sort((left, right) => GetSpawnPointIndex(left).CompareTo(GetSpawnPointIndex(right)));
+        }
+
+        if (overviewTarget == null)
+        {
+            GameObject overviewObject = FindLoadedSceneObjectByName("OverviewTarget");
+            if (overviewObject != null)
+                overviewTarget = overviewObject.transform;
+        }
+
+        if (partyPreviewRoot != null && (slotFocusTargets == null || slotFocusTargets.Count == 0))
+        {
+            if (slotFocusTargets == null)
+                slotFocusTargets = new List<Transform>();
+
+            foreach (Transform child in partyPreviewRoot.GetComponentsInChildren<Transform>(true))
+            {
+                string childName = child.name.ToLowerInvariant();
+                if (childName.StartsWith("slotfocustarget"))
+                    slotFocusTargets.Add(child);
+                else if (childName.StartsWith("previewtarget"))
+                    slotFocusTargets.Add(child);
+            }
+
+            slotFocusTargets.Sort((left, right) => GetTrailingIndex(left).CompareTo(GetTrailingIndex(right)));
+        }
+    }
+
+    int GetSpawnPointIndex(Transform spawnPoint)
+    {
+        return GetNamedIndex(spawnPoint, "spawnpoint");
+    }
+
+    int GetNamedIndex(Transform target, string prefix)
+    {
+        if (target == null)
+            return int.MaxValue;
+
+        string suffix = target.name.Substring(prefix.Length);
+        return int.TryParse(suffix, out int index) ? index : 1;
+    }
+
+    Transform GetPartySpawnPoint(int index)
+    {
+        if (partySpawnPoints == null || index < 0 || index >= partySpawnPoints.Count)
+            return null;
+
+        return partySpawnPoints[index];
+    }
+
+    Transform GetPartyFocusTarget(int index)
+    {
+        if (slotFocusTargets != null && index >= 0 && index < slotFocusTargets.Count && slotFocusTargets[index] != null)
+            return slotFocusTargets[index];
+
+        Transform spawnPoint = GetPartySpawnPoint(index);
+        if (spawnPoint == null)
+            return null;
+
+        Transform target = new GameObject($"SlotFocusTarget{index + 1}_Fallback").transform;
+        target.SetParent(partyPreviewRoot != null ? partyPreviewRoot.transform : null, true);
+        Vector3 lookTarget = spawnPoint.position + Vector3.up * fallbackFocusLookHeight;
+        Vector3 cameraPosition = lookTarget + spawnPoint.forward * fallbackFocusDistance + Vector3.up * fallbackFocusCameraHeight;
+        target.position = cameraPosition;
+        target.rotation = Quaternion.LookRotation(lookTarget - cameraPosition, Vector3.up);
+
+        while (slotFocusTargets.Count <= index)
+            slotFocusTargets.Add(null);
+
+        slotFocusTargets[index] = target;
+        return target;
+    }
+
+    void SetCharacterPreviewActive(bool active)
+    {
+        if (modelViewRoot != null)
+            modelViewRoot.SetActive(active);
+
+        SetCameraEnabled(stationCamera, active);
+    }
+
+    void SetPartyPreviewActive(bool active)
+    {
+        if (partyPreviewRoot != null)
+            partyPreviewRoot.SetActive(active);
+
+        if (!active || UsesPartyRenderTexture())
+            RestoreCameraOutput();
+        else
+            EnableExclusivePartyCameraOutput();
+
+        SetCameraEnabled(partyPreviewCamera, active);
+    }
+
+    bool UsesPartyRenderTexture()
+    {
+        return partyPreviewCamera != null && partyPreviewCamera.targetTexture != null;
+    }
+
+    void ConfigureCamera(Camera targetCamera, int cullingLayer)
+    {
+        if (targetCamera == null)
+            return;
+
+        if (cullingLayer >= 0)
+            targetCamera.cullingMask = 1 << cullingLayer;
+
+        targetCamera.tag = "Untagged";
+
+        AudioListener listener = targetCamera.GetComponent<AudioListener>();
+        if (listener != null)
+            listener.enabled = false;
+    }
+
+    void GetPartyOverviewPose(out Vector3 position, out Quaternion rotation)
+    {
+        if (overviewTarget != null)
+        {
+            position = overviewTarget.position;
+            rotation = overviewTarget.rotation;
+            return;
+        }
+
+        if (!hasDefaultPartyCameraPose && partyPreviewCamera != null)
+        {
+            defaultPartyCameraPosition = partyPreviewCamera.transform.position;
+            defaultPartyCameraRotation = partyPreviewCamera.transform.rotation;
+            hasDefaultPartyCameraPose = true;
+        }
+
+        position = defaultPartyCameraPosition;
+        rotation = defaultPartyCameraRotation;
+    }
+
+    void MovePartyCamera(Vector3 position, Quaternion rotation, bool immediate)
+    {
+        if (partyPreviewCamera == null)
+            return;
+
+        StopPartyCameraMove();
+
+        if (immediate)
+        {
+            partyPreviewCamera.transform.SetPositionAndRotation(position, rotation);
+            return;
+        }
+
+        partyCameraMoveCoroutine = StartCoroutine(MovePartyCameraCoroutine(position, rotation));
+    }
+
+    IEnumerator MovePartyCameraCoroutine(Vector3 position, Quaternion rotation)
+    {
+        Vector3 startPosition = partyPreviewCamera.transform.position;
+        Quaternion startRotation = partyPreviewCamera.transform.rotation;
+        float elapsed = 0f;
+
+        while (elapsed < PartyCameraMoveDuration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / PartyCameraMoveDuration);
+            t = Mathf.SmoothStep(0f, 1f, t);
+            partyPreviewCamera.transform.SetPositionAndRotation(
+                Vector3.Lerp(startPosition, position, t),
+                Quaternion.Slerp(startRotation, rotation, t));
+            yield return null;
+        }
+
+        partyPreviewCamera.transform.SetPositionAndRotation(position, rotation);
+        partyCameraMoveCoroutine = null;
+    }
+
+    void StopPartyCameraMove()
+    {
+        if (partyCameraMoveCoroutine == null)
+            return;
+
+        StopCoroutine(partyCameraMoveCoroutine);
+        partyCameraMoveCoroutine = null;
+    }
+
+    void EnableExclusivePartyCameraOutput()
+    {
+        if (partyPreviewCamera == null || hasExclusivePartyCameraOutput)
+            return;
+
+        cameraStatesBeforePartyPreview.Clear();
+        foreach (Camera camera in FindLoadedSceneCameras())
+        {
+            if (camera == null || camera == partyPreviewCamera)
+                continue;
+
+            cameraStatesBeforePartyPreview[camera] = camera.enabled;
+            camera.enabled = false;
+        }
+
+        hasExclusivePartyCameraOutput = true;
+    }
+
+    void RestoreCameraOutput()
+    {
+        if (!hasExclusivePartyCameraOutput)
+            return;
+
+        foreach (KeyValuePair<Camera, bool> cameraState in cameraStatesBeforePartyPreview)
+        {
+            if (cameraState.Key != null)
+                cameraState.Key.enabled = cameraState.Value;
+        }
+
+        cameraStatesBeforePartyPreview.Clear();
+        hasExclusivePartyCameraOutput = false;
+    }
+
+    static List<Camera> FindLoadedSceneCameras()
+    {
+        List<Camera> cameras = new List<Camera>();
+        for (int sceneIndex = 0; sceneIndex < SceneManager.sceneCount; sceneIndex++)
+        {
+            Scene scene = SceneManager.GetSceneAt(sceneIndex);
+            if (!scene.isLoaded)
+                continue;
+
+            foreach (GameObject root in scene.GetRootGameObjects())
+                cameras.AddRange(root.GetComponentsInChildren<Camera>(true));
+        }
+
+        return cameras;
+    }
+
+    int GetTrailingIndex(Transform target)
+    {
+        if (target == null)
+            return int.MaxValue;
+
+        int startIndex = target.name.Length;
+        while (startIndex > 0 && char.IsDigit(target.name[startIndex - 1]))
+            startIndex--;
+
+        return int.TryParse(target.name.Substring(startIndex), out int index) ? index : int.MaxValue;
+    }
+
+    void SetLayerRecursively(GameObject target, int layer)
+    {
+        if (target == null || layer < 0)
+            return;
+
+        target.layer = layer;
+
+        foreach (Transform child in target.transform)
+            SetLayerRecursively(child.gameObject, layer);
+    }
+
+    void ClearPartyModels()
+    {
+        foreach (GameObject model in currentPartyModels)
+        {
+            if (model != null)
+                Destroy(model);
+        }
+
+        currentPartyModels.Clear();
+    }
+
+    void SetRenderingLayerRecursively(GameObject target, uint renderingLayerMask, int lightLayerMask, int cullingLayer)
+    {
+        if (target == null)
+            return;
+
+        foreach (Renderer targetRenderer in target.GetComponentsInChildren<Renderer>(true))
+            targetRenderer.renderingLayerMask = renderingLayerMask;
+
+        foreach (Light targetLight in target.GetComponentsInChildren<Light>(true))
+        {
+            targetLight.renderingLayerMask = lightLayerMask;
+            if (cullingLayer >= 0)
+                targetLight.cullingMask = 1 << cullingLayer;
+        }
+    }
+
+    void SetCameraEnabled(Camera targetCamera, bool enabled)
+    {
+        if (targetCamera != null)
+            targetCamera.enabled = enabled;
+    }
+
+    static GameObject FindLoadedSceneObjectByName(string objectName)
+    {
+        for (int sceneIndex = 0; sceneIndex < SceneManager.sceneCount; sceneIndex++)
+        {
+            Scene scene = SceneManager.GetSceneAt(sceneIndex);
+            if (!scene.isLoaded)
+                continue;
+
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                Transform match = FindChildByName(root.transform, objectName);
+                if (match != null)
+                    return match.gameObject;
+            }
+        }
+
+        return null;
+    }
+
+    static Transform FindChildByName(Transform root, string objectName)
+    {
+        if (root.name == objectName)
+            return root;
+
+        foreach (Transform child in root)
+        {
+            Transform match = FindChildByName(child, objectName);
+            if (match != null)
+                return match;
+        }
+
+        return null;
+    }
+}

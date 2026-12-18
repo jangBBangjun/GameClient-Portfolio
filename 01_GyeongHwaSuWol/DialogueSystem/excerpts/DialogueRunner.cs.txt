@@ -1,0 +1,251 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+
+public class DialogueRunner : MonoBehaviour
+{
+    [Header("Data")]
+    [SerializeField] private DialogueData dialogueData;
+    [SerializeField] private bool playOnStart;
+
+    [Header("UI")]
+    [SerializeField] private GameObject dialogueRoot;
+    [SerializeField] private TextMeshProUGUI speakerText;
+    [SerializeField] private TextMeshProUGUI lineText;
+    [SerializeField] private Button nextButton;
+    [SerializeField] private Transform choiceRoot;
+    [SerializeField] private DialogueChoiceButton choiceButtonPrefab;
+
+    [Header("Typing")]
+    [SerializeField] private bool useTypewriter = true;
+    [SerializeField] private float charactersPerSecond = 35f;
+
+    public event Action<DialogueNode> NodeChanged;
+    public event Action<string> ChoiceSelected;
+    public event Action DialogueEnded;
+
+    private readonly List<DialogueChoiceButton> choiceButtons = new List<DialogueChoiceButton>();
+    private DialogueNode currentNode;
+    private Coroutine typingCoroutine;
+    private bool isPlaying;
+    private bool isTyping;
+
+    private void Awake()
+    {
+        if (nextButton != null)
+            nextButton.onClick.AddListener(Advance);
+
+        SetDialogueRoot(false);
+        SetChoices(false);
+    }
+
+    private void Start()
+    {
+        if (playOnStart && dialogueData != null)
+            StartDialogue(dialogueData);
+    }
+
+    private void Update()
+    {
+        if (!isPlaying || currentNode == null || currentNode.HasChoices)
+            return;
+
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard != null && (keyboard.spaceKey.wasPressedThisFrame || keyboard.enterKey.wasPressedThisFrame))
+            Advance();
+    }
+
+    private void OnDestroy()
+    {
+        if (nextButton != null)
+            nextButton.onClick.RemoveListener(Advance);
+    }
+
+    public void StartDialogue(DialogueData data)
+    {
+        if (data == null)
+        {
+            Debug.LogWarning("Dialogue data is missing.");
+            return;
+        }
+
+        dialogueData = data;
+        isPlaying = true;
+        SetDialogueRoot(true);
+        ShowNode(dialogueData.StartNodeId);
+    }
+
+    public void StartDialogue()
+    {
+        StartDialogue(dialogueData);
+    }
+
+    public void StopDialogue()
+    {
+        StopTyping();
+        isPlaying = false;
+        currentNode = null;
+        SetChoices(false);
+        SetDialogueRoot(false);
+        DialogueEnded?.Invoke();
+    }
+
+    public void Advance()
+    {
+        if (!isPlaying || currentNode == null)
+            return;
+
+        if (isTyping)
+        {
+            CompleteTyping();
+            return;
+        }
+
+        if (currentNode.HasChoices)
+            return;
+
+        if (string.IsNullOrWhiteSpace(currentNode.NextNodeId))
+        {
+            StopDialogue();
+            return;
+        }
+
+        ShowNode(currentNode.NextNodeId);
+    }
+
+    private void ShowNode(string nodeId)
+    {
+        if (dialogueData == null || !dialogueData.TryGetNode(nodeId, out currentNode))
+        {
+            Debug.LogWarning($"Dialogue node not found: {nodeId}");
+            StopDialogue();
+            return;
+        }
+
+        NodeChanged?.Invoke(currentNode);
+
+        if (speakerText != null)
+            speakerText.text = currentNode.SpeakerName;
+
+        ShowLine(currentNode.Line);
+        ShowChoices(currentNode);
+    }
+
+    private void ShowLine(string line)
+    {
+        StopTyping();
+
+        if (lineText == null)
+            return;
+
+        if (!useTypewriter || charactersPerSecond <= 0f)
+        {
+            lineText.text = line;
+            return;
+        }
+
+        typingCoroutine = StartCoroutine(TypeLine(line));
+    }
+
+    private IEnumerator TypeLine(string line)
+    {
+        isTyping = true;
+        lineText.text = string.Empty;
+
+        float delay = 1f / charactersPerSecond;
+        for (int i = 0; i < line.Length; i++)
+        {
+            lineText.text += line[i];
+            yield return new WaitForSeconds(delay);
+        }
+
+        isTyping = false;
+        typingCoroutine = null;
+    }
+
+    private void CompleteTyping()
+    {
+        StopTyping();
+
+        if (lineText != null && currentNode != null)
+            lineText.text = currentNode.Line;
+    }
+
+    private void StopTyping()
+    {
+        if (typingCoroutine != null)
+            StopCoroutine(typingCoroutine);
+
+        typingCoroutine = null;
+        isTyping = false;
+    }
+
+    private void ShowChoices(DialogueNode node)
+    {
+        bool hasChoices = node != null && node.HasChoices;
+        SetChoices(hasChoices);
+
+        if (!hasChoices)
+            return;
+
+        IReadOnlyList<DialogueChoice> choices = node.Choices;
+        EnsureChoiceButtonCount(choices.Count);
+
+        for (int i = 0; i < choiceButtons.Count; i++)
+        {
+            if (i >= choices.Count)
+            {
+                choiceButtons[i].gameObject.SetActive(false);
+                continue;
+            }
+
+            DialogueChoice choice = choices[i];
+            choiceButtons[i].Bind(choice.Text, () => SelectChoice(choice));
+        }
+    }
+
+    private void SelectChoice(DialogueChoice choice)
+    {
+        if (choice == null)
+            return;
+
+        ChoiceSelected?.Invoke(choice.Text);
+        SetChoices(false);
+
+        if (string.IsNullOrWhiteSpace(choice.NextNodeId))
+            StopDialogue();
+        else
+            ShowNode(choice.NextNodeId);
+    }
+
+    private void EnsureChoiceButtonCount(int count)
+    {
+        if (choiceButtonPrefab == null || choiceRoot == null)
+            return;
+
+        while (choiceButtons.Count < count)
+        {
+            DialogueChoiceButton button = Instantiate(choiceButtonPrefab, choiceRoot);
+            choiceButtons.Add(button);
+        }
+    }
+
+    private void SetDialogueRoot(bool active)
+    {
+        if (dialogueRoot != null)
+            dialogueRoot.SetActive(active);
+    }
+
+    private void SetChoices(bool active)
+    {
+        if (choiceRoot != null)
+            choiceRoot.gameObject.SetActive(active);
+
+        for (int i = 0; i < choiceButtons.Count; i++)
+            choiceButtons[i].gameObject.SetActive(active);
+    }
+}

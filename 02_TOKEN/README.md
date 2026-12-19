@@ -4,6 +4,10 @@ Unity 6 기반 3D 추리 퍼즐 팀 프로젝트에서 가설 편집, 사건 경
 
 형태: **Excerpt + 공동 구현 호출 관계**
 
+## Codex 작업 관리와 자동화
+
+[7일 고도화 매뉴얼](AIWorkflow/README.md)에서 역할 분담과 중단 기준을 설명합니다. [작업표](AIWorkflow/PLAN.md)와 [세션 재개 절차](AIWorkflow/SKILL.md)에서 선행 작업, 검사 ID, 다음 작업을 연결한 방법을 볼 수 있습니다.
+
 ## 플레이 흐름과 실제 호출
 
 ```mermaid
